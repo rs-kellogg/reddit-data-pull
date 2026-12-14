@@ -55,10 +55,18 @@ From then on it opens with a normal double-click.
 3. Tick **Posts**, **Comments**, or both.
 4. **Start date** (and optional **End date**) as `YYYY-MM-DD`, e.g. `2026-10-01`.
 5. **Max records** per search, up to 500.
-6. Click **Pull Reddit data**. The bar shows progress, and **Cancel** stops it.
+6. Click **Pull Reddit data**. The bar shows progress.
 7. When it finishes, a **Save** window opens. Choose where to put the CSV
    (it suggests your Documents folder). You can save it again later with
    **Save CSV…**.
+
+**Made a typo?** Click **Cancel** while the pull is running. It stops right
+away and nothing is saved, but everything you typed stays, so fix the mistake
+and click **Pull Reddit data** again.
+
+**Want a fresh screen?** Click **Clear** (when no pull is running). It puts
+every field back to its default and clears the results. It asks first if you
+haven't saved them.
 
 ## Tips
 

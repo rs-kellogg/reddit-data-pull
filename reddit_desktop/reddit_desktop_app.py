@@ -11,6 +11,10 @@
 # Layout: form -> [Pull] runs the pull on a background thread -> progress bar
 # and a short log update from a queue the window polls -> when done, a Save
 # dialog writes the CSV (same columns as the classroom app).
+#   [Cancel] stops a running pull and discards its results; the form keeps
+#            what was typed, so a typo can be fixed and pulled again.
+#   [Clear]  resets every field to its default and clears the results
+#            (asks first if they weren't saved). Only when no pull is running.
 #
 # To run from source (for testing):  python reddit_desktop/reddit_desktop_app.py
 ###############################################################################
@@ -62,6 +66,7 @@ class RedditPullApp:
         self.root = root
         self.events = queue.Queue()
         self.token = None
+        self.run_id = 0  # bumped by each Pull, Cancel and Clear; stale thread events are ignored
         self.worker = None
         self.records = []
         self.settings = None
@@ -107,14 +112,14 @@ class RedditPullApp:
         ttk.Checkbutton(box, text="Comments", variable=self.comments_var).pack(side="left", padx=(14, 0))
         r += 1
 
-        start_default = (date.today() - timedelta(days=h.DEFAULT_LOOKBACK_DAYS)).isoformat()
-        self.start_var = tk.StringVar(value=start_default)
-        self.end_var = tk.StringVar(value="")
+        self.start_var = tk.StringVar()
+        self.end_var = tk.StringVar()
         r = self._field(frm, r, "Start date", self.start_var, "YYYY-MM-DD", width=14)
         r = self._field(frm, r, "End date", self.end_var, "Optional. Blank = up to today.", width=14)
 
         ttk.Label(frm, text="Max records").grid(row=r, column=0, sticky="w", **pad)
-        self.target_var = tk.StringVar(value=str(h.DEFAULT_RECORDS))
+        self.target_var = tk.StringVar()
+        self._apply_defaults()
         spin = ttk.Spinbox(frm, from_=10, to=h.MAX_RECORDS_PER_SEARCH, increment=10,
                            textvariable=self.target_var, width=8)
         spin.grid(row=r, column=1, sticky="w", **pad)
@@ -129,6 +134,8 @@ class RedditPullApp:
         self.pull_btn.pack(side="left")
         self.cancel_btn = ttk.Button(btns, text="Cancel", command=self._cancel, state="disabled")
         self.cancel_btn.pack(side="left", padx=(8, 0))
+        self.clear_btn = ttk.Button(btns, text="Clear", command=self._clear)
+        self.clear_btn.pack(side="left", padx=(8, 0))
         self.save_btn = ttk.Button(btns, text="Save CSV…", command=self._save, state="disabled")
         self.save_btn.pack(side="left", padx=(8, 0))
         r += 1
@@ -159,6 +166,16 @@ class RedditPullApp:
                                                             sticky="w", padx=14, pady=(0, 6))
         return row + 2
 
+    def _apply_defaults(self):
+        """Every form field back to its starting value."""
+        self.subs_var.set("baseball")
+        self.kw_var.set("food")
+        self.posts_var.set(True)
+        self.comments_var.set(True)
+        self.start_var.set((date.today() - timedelta(days=h.DEFAULT_LOOKBACK_DAYS)).isoformat())
+        self.end_var.set("")
+        self.target_var.set(str(h.DEFAULT_RECORDS))
+
     def _log(self, msg):
         self.log.configure(state="normal")
         self.log.insert("end", msg + "\n")
@@ -173,6 +190,7 @@ class RedditPullApp:
             except tk.TclError:
                 pass
         self.pull_btn.configure(state=state)
+        self.clear_btn.configure(state=state)
         self.cancel_btn.configure(state="normal" if running else "disabled")
         if running:
             self.save_btn.configure(state="disabled")
@@ -194,6 +212,7 @@ class RedditPullApp:
         self.records = []
         self.last_saved = None
         self.token = h.CancelToken()
+        self.run_id += 1
         self.progress["value"] = 0
         self.status_var.set("Starting…")
         self.log.configure(state="normal")
@@ -201,14 +220,45 @@ class RedditPullApp:
         self.log.configure(state="disabled")
         self._set_running(True)
 
-        self.worker = threading.Thread(target=self._run_pull, args=(settings, self.token), daemon=True)
+        self.worker = threading.Thread(target=self._run_pull, args=(settings, self.token, self.run_id), daemon=True)
         self.worker.start()
 
     def _cancel(self):
-        if self.token:
-            self.token.cancel()
-            self.status_var.set("Cancelling…")
-            self.cancel_btn.configure(state="disabled")
+        """Stop the running pull and discard what it found. The form keeps
+        what was typed. Anything the stopped pull still reports (it may be
+        mid-request for a few seconds) carries an old run_id and is ignored."""
+        if not (self.worker and self.worker.is_alive()):
+            return
+        self.token.cancel()
+        self.run_id += 1
+        self.records = []
+        self.progress["value"] = 0
+        self._set_running(False)
+        self.save_btn.configure(state="disabled")
+        self.status_var.set("Cancelled. Nothing was saved. Fix anything above and click Pull Reddit data again.")
+        self._log("Cancelled.")
+
+    def _clear(self):
+        """Every field back to its default, results and details cleared.
+        Only available when no pull is running."""
+        if self.worker and self.worker.is_alive() and not self.token.cancelled:
+            return
+        if self.records and not self.last_saved:
+            if not messagebox.askyesno(
+                "Clear?", "Clear these results? You haven't saved them yet.", parent=self.root,
+            ):
+                return
+        self.run_id += 1
+        self.records = []
+        self.settings = None
+        self.last_saved = None
+        self._apply_defaults()
+        self.progress["value"] = 0
+        self.status_var.set("Ready.")
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.configure(state="disabled")
+        self.save_btn.configure(state="disabled")
 
     def _save(self):
         if not self.records:
@@ -235,7 +285,7 @@ class RedditPullApp:
         _reveal_in_folder(path)
 
     def _on_close(self):
-        if self.worker and self.worker.is_alive():
+        if self.worker and self.worker.is_alive() and not self.token.cancelled:
             if not messagebox.askyesno("Pull in progress", "A pull is still running. Quit anyway?", parent=self.root):
                 return
             self.token.cancel()
@@ -246,15 +296,15 @@ class RedditPullApp:
 
     # ------------------------------------------------- background thread
 
-    def _run_pull(self, s, token):
+    def _run_pull(self, s, token, run_id):
         """Runs off the main thread. Talks to the window only through
         self.events (Tk widgets must only be touched by the main thread)."""
         def on_progress(done, total, label, n):
             token.check()
-            self.events.put(("progress", done, total, label, n))
+            self.events.put((run_id, "progress", done, total, label, n))
 
         def log(msg):
-            self.events.put(("log", msg))
+            self.events.put((run_id, "log", msg))
 
         try:
             records, warnings = reddit_pull.pull(
@@ -262,11 +312,11 @@ class RedditPullApp:
                 after=s["after"], end=s["end"],
                 sleep=token.sleep, log=log, on_progress=on_progress,
             )
-            self.events.put(("done", records, warnings))
+            self.events.put((run_id, "done", records, warnings))
         except h.Cancelled:
-            self.events.put(("cancelled",))
+            self.events.put((run_id, "cancelled"))
         except Exception as e:  # network down, unexpected reply, etc.
-            self.events.put(("error", f"{type(e).__name__}: {e}"))
+            self.events.put((run_id, "error", f"{type(e).__name__}: {e}"))
 
     def _poll(self):
         try:
@@ -277,6 +327,9 @@ class RedditPullApp:
         self.root.after(POLL_MS, self._poll)
 
     def _handle(self, ev):
+        if ev[0] != self.run_id:
+            return  # from a pull that Cancel or Clear already discarded
+        ev = ev[1:]
         kind = ev[0]
         if kind == "progress":
             _, done, total, label, n = ev
