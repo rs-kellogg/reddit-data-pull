@@ -1,0 +1,106 @@
+# Builds the Reddit Data Pull desktop app (reddit_desktop/) for Mac and Windows.
+#
+# How to run it:
+#   - By hand: GitHub repo -> Actions -> "Build Reddit desktop app" -> Run workflow.
+#     The finished apps appear at the bottom of that run's page under "Artifacts".
+#   - As a release: push a tag like reddit-desktop-v1.0  (git tag reddit-desktop-v1.0 && git push origin reddit-desktop-v1.0)
+#     The apps are also attached to a GitHub Release with that name.
+#
+# Each build runs the packaged app's --self-test (window toolkit, HTTPS
+# certificates, pull engine, one live Arctic Shift request) before uploading.
+
+name: Build Reddit desktop app
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "reddit-desktop-v*"
+
+permissions:
+  contents: write   # only used to attach files to a Release on tag pushes
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest          # Apple Silicon Macs (M1 and newer)
+            label: Mac-AppleSilicon
+            optional: false
+          - os: macos-15-intel        # Intel Macs (before late 2020). Optional: GitHub
+            label: Mac-Intel          # may retire Intel runners; if this job can't run,
+            optional: true            # Intel-Mac students use the class app instead.
+          - os: windows-latest
+            label: Windows
+            optional: false
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.optional }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r reddit_desktop/requirements-build.txt
+          python -c "import tkinter; tkinter.Tcl(); print('tkinter OK', tkinter.TkVersion)"
+
+      # ---------------- Mac: a normal .app, zipped so it downloads as one file
+      - name: Build (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          pyinstaller --noconfirm --clean --windowed \
+            --name "Reddit Data Pull" \
+            --osx-bundle-identifier edu.mktg450.redditdatapull \
+            --paths src/tools --paths reddit_desktop \
+            reddit_desktop/reddit_desktop_app.py
+          "dist/Reddit Data Pull.app/Contents/MacOS/Reddit Data Pull" --self-test selftest.txt || (cat selftest.txt; exit 1)
+          cat selftest.txt
+          ditto -c -k --sequesterRsrc --keepParent "dist/Reddit Data Pull.app" "Reddit-Data-Pull-${{ matrix.label }}.zip"
+
+      # ---------------- Windows: one .exe file
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --windowed --onefile `
+            --name "Reddit Data Pull" `
+            --paths src/tools --paths reddit_desktop `
+            reddit_desktop/reddit_desktop_app.py
+          $p = Start-Process -FilePath "dist\Reddit Data Pull.exe" -ArgumentList "--self-test","selftest.txt" -Wait -PassThru
+          Get-Content selftest.txt
+          if ($p.ExitCode -ne 0) { exit 1 }
+          Copy-Item "dist\Reddit Data Pull.exe" "Reddit-Data-Pull-Windows.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Reddit-Data-Pull-${{ matrix.label }}
+          path: |
+            Reddit-Data-Pull-*.zip
+            Reddit-Data-Pull-*.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/reddit-desktop-v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          body: |
+            Reddit Data Pull desktop app. Download the file for your computer:
+            - **Mac (M1 or newer):** Reddit-Data-Pull-Mac-AppleSilicon.zip
+            - **Mac (Intel, before late 2020):** Reddit-Data-Pull-Mac-Intel.zip (if listed)
+            - **Windows:** Reddit-Data-Pull-Windows.exe
+            First time opening it, your computer will warn that the developer can't be verified. See the student guide for the two clicks to allow it.

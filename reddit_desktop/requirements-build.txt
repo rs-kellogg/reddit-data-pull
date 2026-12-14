@@ -1,0 +1,4 @@
+# Only needed to BUILD the desktop app (GitHub Actions does this).
+# Students never install anything: the built app carries its own Python.
+requests==2.32.3
+pyinstaller==6.22.3
