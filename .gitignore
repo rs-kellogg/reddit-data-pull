@@ -4,3 +4,5 @@ build/
 dist/
 *.app/
 *.zip
+*.app/
+*.zip
